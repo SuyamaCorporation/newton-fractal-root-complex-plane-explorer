@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ニュートン フラクタル 複素平面 根探索 エクスプローラー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { image-rendering: pixelated; cursor: crosshair; }
+  input[type=range] { accent-color: #6366f1; }
+</style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen">
+<div class="max-w-2xl mx-auto px-4 py-8">
+  <h1 class="text-2xl font-bold text-indigo-400 mb-1">ニュートン フラクタル</h1>
+  <p class="text-sm text-gray-400 mb-6">複素平面上の多項式の根を色分けして描画するフラクタルビジュアライザー</p>
+
+  <!-- Controls -->
+  <div class="bg-gray-800 rounded-xl p-4 mb-4 space-y-4">
+    <div>
+      <label class="block text-sm text-gray-300 mb-1">多項式プリセット</label>
+      <div class="flex flex-wrap gap-2" role="group" aria-label="多項式選択">
+        <button id="btn-z3" class="preset-btn px-3 py-1.5 rounded-lg bg-indigo-600 text-sm font-medium" onclick="selectPreset(0)">z³ − 1</button>
+        <button id="btn-z4" class="preset-btn px-3 py-1.5 rounded-lg bg-gray-700 text-sm font-medium" onclick="selectPreset(1)">z⁴ − 1</button>
+        <button id="btn-z5" class="preset-btn px-3 py-1.5 rounded-lg bg-gray-700 text-sm font-medium" onclick="selectPreset(2)">z⁵ − 1</button>
+        <button id="btn-z3c" class="preset-btn px-3 py-1.5 rounded-lg bg-gray-700 text-sm font-medium" onclick="selectPreset(3)">z³ − 2z + 2</button>
+      </div>
+    </div>
+    <div>
+      <label class="block text-sm text-gray-300 mb-1">最大反復回数: <span id="iter-val">60</span></label>
+      <input type="range" id="iter-slider" min="20" max="200" value="60" class="w-full" oninput="document.getElementById('iter-val').textContent=this.value" aria-label="最大反復回数">
+    </div>
+    <button onclick="startRender()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg font-medium transition-colors">描画</button>
+  </div>
+
+  <!-- Progress -->
+  <div id="progress-wrap" class="mb-3 hidden">
+    <div class="flex justify-between text-xs text-gray-400 mb-1">
+      <span>描画中...</span><span id="progress-pct">0%</span>
+    </div>
+    <div class="w-full bg-gray-700 rounded-full h-2">
+      <div id="progress-bar" class="bg-indigo-500 h-2 rounded-full transition-all duration-100" style="width:0%"></div>
+    </div>
+  </div>
+
+  <!-- Canvas -->
+  <div class="flex justify-center mb-4">
+    <canvas id="canvas" class="rounded-lg border border-gray-700" aria-label="ニュートンフラクタル描画キャンバス"></canvas>
+  </div>
+
+  <!-- Info -->
+  <div class="bg-gray-800 rounded-xl p-4 text-sm">
+    <div class="flex gap-4 flex-wrap mb-2" id="legend"></div>
+    <p class="text-gray-400 text-xs">クリックでその点を中心にズーム（2倍）。右クリックでズームアウト。</p>
+    <p class="text-gray-400 text-xs mt-1">現在の表示範囲: <span id="view-info"></span></p>
+  </div>
+</div>
+
+<script>
+// Complex arithmetic
+function cadd(a,b){return{r:a.r+b.r,i:a.i+b.i}}
+function csub(a,b){return{r:a.r-b.r,i:a.i-b.i}}
+function cmul(a,b){return{r:a.r*b.r-a.i*b.i,i:a.r*b.i+a.i*b.r}}
+function cdiv(a,b){
+  const d=b.r*b.r+b.i*b.i;
+  return{r:(a.r*b.r+a.i*b.i)/d,i:(a.i*b.r-a.r*b.i)/d};
+}
+function cpow(z,n){
+  let result={r:1,i:0};
+  for(let k=0;k<n;k++) result=cmul(result,z);
+  return result;
+}
+function cabs(z){return Math.sqrt(z.r*z.r+z.i*z.i)}
+
+// Polynomials: {f, df, roots}
+const PRESETS=[
+  {
+    name:'z³−1',
+    f:z=>csub(cpow(z,3),{r:1,i:0}),
+    df:z=>({r:3*(z.r*z.r-z.i*z.i),i:6*z.r*z.i}),
+    roots:[{r:1,i:0},{r:-0.5,i:Math.sqrt(3)/2},{r:-0.5,i:-Math.sqrt(3)/2}]
+  },
+  {
+    name:'z⁴−1',
+    f:z=>csub(cpow(z,4),{r:1,i:0}),
+    df:z=>({r:4*(z.r*z.r*z.r-3*z.r*z.i*z.i),i:4*(3*z.r*z.r*z.i-z.i*z.i*z.i)}),
+    roots:[{r:1,i:0},{r:0,i:1},{r:-1,i:0},{r:0,i:-1}]
+  },
+  {
+    name:'z⁵−1',
+    f:z=>csub(cpow(z,5),{r:1,i:0}),
+    df:z=>{const z4=cmul(cmul(cpow(z,2),cpow(z,2)),z);return{r:5*z4.r/z.r||0,i:5*z4.i};},
+    roots:(()=>{const rs=[];for(let k=0;k<5;k++){const a=2*Math.PI*k/5;rs.push({r:Math.cos(a),i:Math.sin(a)})}return rs;})()
+  },
+  {
+    name:'z³−2z+2',
+    f:z=>csub(csub(cpow(z,3),cmul({r:2,i:0},z)),{r:-2,i:0}),
+    df:z=>csub(cmul({r:3,i:0},cmul(z,z)),{r:2,i:0}),
+    roots:(()=>{
+      // numerical roots approximate
+      return[{r:-1.7693,i:0},{r:0.8846,i:0.5897},{r:0.8846,i:-0.5897}];
+    })()
+  }
+];
+
+let currentPreset=0;
+let view={cx:0,cy:0,scale:2.5};
+let renderWorker=null;
+let isRendering=false;
+
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+const SIZE=window.innerWidth<480?256:512;
+canvas.width=SIZE;canvas.height=SIZE;
+
+function selectPreset(idx){
+  currentPreset=idx;
+  view={cx:0,cy:0,scale:2.5};
+  document.querySelectorAll('.preset-btn').forEach((b,i)=>{
+    b.className='preset-btn px-3 py-1.5 rounded-lg text-sm font-medium '+(i===idx?'bg-indigo-600':'bg-gray-700');
+  });
+  updateLegend();
+}
+
+function hslToRgb(h,s,l){
+  h/=360;s/=100;l/=100;
+  let r,g,b;
+  if(s===0){r=g=b=l;}
+  else{
+    const hue2rgb=(p,q,t)=>{if(t<0)t+=1;if(t>1)t-=1;if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;};
+    const q=l<0.5?l*(1+s):l+s-l*s;const p=2*l-q;
+    r=hue2rgb(p,q,h+1/3);g=hue2rgb(p,q,h);b=hue2rgb(p,q,h-1/3);
+  }
+  return[Math.round(r*255),Math.round(g*255),Math.round(b*255)];
+}
+
+function updateLegend(){
+  const p=PRESETS[currentPreset];
+  const leg=document.getElementById('legend');
+  leg.innerHTML='';
+  p.roots.forEach((rt,i)=>{
+    const hue=i*360/p.roots.length;
+    const [r,g,b]=hslToRgb(hue,80,55);
+    const div=document.createElement('div');
+    div.className='flex items-center gap-1 text-xs';
+    div.innerHTML=`<span style="width:14px;height:14px;background:rgb(${r},${g},${b});border-radius:3px;display:inline-block"></span><span>根${i+1}(${rt.r.toFixed(2)},${rt.i>=0?'+':''}${rt.i.toFixed(2)}i)</span>`;
+    leg.appendChild(div);
+  });
+}
+
+function pixelToComplex(px,py){
+  return{
+    r:view.cx+(px-SIZE/2)/SIZE*2*view.scale,
+    i:view.cy-(py-SIZE/2)/SIZE*2*view.scale
+  };
+}
+
+let renderCancelToken={cancel:false};
+async function startRender(){
+  if(isRendering){renderCancelToken.cancel=true;await new Promise(r=>setTimeout(r,50));}
+  renderCancelToken={cancel:false};
+  isRendering=true;
+  const token=renderCancelToken;
+
+  const maxIter=parseInt(document.getElementById('iter-slider').value);
+  const p=PRESETS[currentPreset];
+  const img=ctx.createImageData(SIZE,SIZE);
+  const data=img.data;
+
+  document.getElementById('progress-wrap').classList.remove('hidden');
+  document.getElementById('view-info').textContent=
+    `Re[${(view.cx-view.scale).toFixed(2)},${(view.cx+view.scale).toFixed(2)}] Im[${(view.cy-view.scale).toFixed(2)},${(view.cy+view.scale).toFixed(2)}]`;
+
+  const tol=1e-6;
+  const rootColors=p.roots.map((_,i)=>{
+    const hue=i*360/p.roots.length;
+    return hslToRgb(hue,80,55);
+  });
+
+  const CHUNK=16;
+  for(let row=0;row<SIZE;row+=CHUNK){
+    if(token.cancel)break;
+    for(let py=row;py<Math.min(row+CHUNK,SIZE);py++){
+      for(let px=0;px<SIZE;px++){
+        let z=pixelToComplex(px,py);
+        let converged=-1,iters=0;
+        for(let it=0;it<maxIter;it++){
+          const fz=p.f(z);
+          const dfz=p.df(z);
+          if(cabs(dfz)<1e-10)break;
+          const znew=csub(z,cdiv(fz,dfz));
+          z=znew;
+          // Check convergence to each root
+          for(let ri=0;ri<p.roots.length;ri++){
+            if(cabs(csub(z,p.roots[ri]))<tol){
+              converged=ri;iters=it+1;break;
+            }
+          }
+          if(converged>=0)break;
+        }
+        const idx=(py*SIZE+px)*4;
+        if(converged<0){
+          data[idx]=data[idx+1]=data[idx+2]=20;data[idx+3]=255;
+        } else {
+          const brightness=1-iters/maxIter*0.7;
+          const [r,g,b]=rootColors[converged];
+          data[idx]=Math.round(r*brightness);
+          data[idx+1]=Math.round(g*brightness);
+          data[idx+2]=Math.round(b*brightness);
+          data[idx+3]=255;
+        }
+      }
+    }
+    const pct=Math.round((row+CHUNK)/SIZE*100);
+    document.getElementById('progress-bar').style.width=pct+'%';
+    document.getElementById('progress-pct').textContent=pct+'%';
+    await new Promise(r=>setTimeout(r,0));
+  }
+
+  if(!token.cancel){
+    ctx.putImageData(img,0,0);
+    document.getElementById('progress-wrap').classList.add('hidden');
+  }
+  isRendering=false;
+}
+
+canvas.addEventListener('click',e=>{
+  const rect=canvas.getBoundingClientRect();
+  const sx=SIZE/rect.width;
+  const px=(e.clientX-rect.left)*sx;
+  const py=(e.clientY-rect.top)*sx;
+  const c=pixelToComplex(px,py);
+  view.cx=c.r;view.cy=c.i;view.scale/=2;
+  startRender();
+});
+canvas.addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  view.scale=Math.min(view.scale*2,5);
+  startRender();
+});
+
+// Init
+updateLegend();
+startRender();
+</script>
+</body>
+</html>
